@@ -41,7 +41,7 @@ import org.slf4j.LoggerFactory;
  * avro format.
  */
 @Slf4j
-public class AvroFormat implements Format<GenericRecord> , InitConfiguration<BlobStoreAbstractConfig>{
+public class AvroFormat implements Format<GenericRecord>, InitConfiguration<BlobStoreAbstractConfig> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AvroFormat.class);
 
@@ -90,7 +90,7 @@ public class AvroFormat implements Format<GenericRecord> , InitConfiguration<Blo
     public void initSchema(org.apache.pulsar.client.api.Schema<GenericRecord> schema) {
         internalSchema = schema;
         rootAvroSchema = AvroRecordUtil.convertToAvroSchema(schema);
-        if (useMetadata){
+        if (useMetadata) {
             rootAvroSchema = MetadataUtil.setMetadataSchema(rootAvroSchema, useHumanReadableMessageId,
                     useHumanReadableSchemaVersion, includeTopicToMetadata,
                     includePublishTimeToMetadata, includeMessageKeyToMetadata);
@@ -107,6 +107,7 @@ public class AvroFormat implements Format<GenericRecord> , InitConfiguration<Blo
             case PROTOBUF:
             case PROTOBUF_NATIVE:
             case KEY_VALUE:
+            case BYTES:
                 return true;
             default:
                 return false;
@@ -125,8 +126,31 @@ public class AvroFormat implements Format<GenericRecord> , InitConfiguration<Blo
                         && internalSchema.getSchemaInfo().getType() == PROTOBUF_NATIVE) {
                     genericRecord = internalSchema.decode((byte[]) next.getValue().getNativeObject());
                 }
-                org.apache.avro.generic.GenericRecord writeRecord = AvroRecordUtil
-                        .convertGenericRecord(genericRecord, rootAvroSchema);
+                org.apache.avro.generic.GenericRecord writeRecord;
+                if (genericRecord.getSchemaType() == SchemaType.BYTES) {
+                    Object nativeObj = genericRecord.getNativeObject();
+                    byte[] payload;
+
+                    if (nativeObj instanceof byte[]) {
+                        payload = (byte[]) nativeObj;
+                    } else if (nativeObj instanceof ByteBuffer) {
+                        ByteBuffer byteBuffer = (ByteBuffer) nativeObj;
+                        payload = new byte[byteBuffer.remaining()];
+                        byteBuffer.get(payload);
+                    } else {
+                        throw new IllegalArgumentException("Expected BYTES native object, got: "
+                                + nativeObj.getClass());
+                    }
+
+                    writeRecord = new org.apache.avro.generic.GenericData.Record(
+                            AvroRecordUtil.getBytesWrapperSchema());
+                    writeRecord.put("message", ByteBuffer.wrap(payload));
+
+                    // IMPORTANT: make sure the DataFileWriter was created with BYTES_WRAPPER_SCHEMA
+                    // (see next section)
+                } else {
+                    writeRecord = AvroRecordUtil.convertGenericRecord(genericRecord, rootAvroSchema);
+                }
 
                 if (useMetadata) {
                     org.apache.avro.generic.GenericRecord metadataRecord =

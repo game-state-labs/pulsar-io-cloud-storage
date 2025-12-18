@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Optional;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.pulsar.client.api.Message;
-import org.apache.pulsar.client.api.MessageIdAdv;
+import org.apache.pulsar.client.api.MessageId;
 import org.apache.pulsar.common.naming.TopicName;
 import org.apache.pulsar.functions.api.Record;
 import org.apache.pulsar.io.jcloud.BlobStoreAbstractConfig;
@@ -79,8 +79,6 @@ public abstract class AbstractPartitioner<T> implements Partitioner<T> {
     protected String getFileName(Record<T> record) {
         if (useIndexAsOffset && record.getMessage().isPresent()) {
             final Message<T> message = record.getMessage().get();
-            // Use index added by org.apache.pulsar.common.intercept.AppendIndexMetadataInterceptor if present.
-            // Requires exposingBrokerEntryMetadataToClientEnabled=true on brokers.
             if (message.hasIndex()) {
                 final Optional<Long> index = message.getIndex();
                 if (index.isPresent()) {
@@ -91,16 +89,42 @@ public abstract class AbstractPartitioner<T> implements Partitioner<T> {
                 }
             } else {
                 LOGGER.warn("partitionerUseIndexAsOffset configured to true but no index found on the message {}, "
-                                + "perhaps the broker didn't exposed the metadata, using recordSequence",
+                                + "perhaps the broker didn't expose the metadata, using recordSequence",
                         message.getMessageId());
             }
         }
-        return record.getMessage()
-                .map(msg -> (MessageIdAdv) msg.getMessageId())
-                .map(msgId -> String.format("%s.%s.%s",
-                        msgId.getLedgerId(), msgId.getEntryId(), msgId.getBatchIndex()))
-                .orElseThrow(() -> new RuntimeException("found empty message"));
 
+        return record.getMessage()
+                .map(msg -> {
+                    MessageId msgId = msg.getMessageId();
+                    // Unwrap TopicMessageIdImpl if needed
+                    if ("org.apache.pulsar.client.impl.TopicMessageIdImpl".equals(msgId.getClass().getName())) {
+                        try {
+                            java.lang.reflect.Method method = msgId.getClass().getMethod("getInnerMessageId");
+                            Object inner = method.invoke(msgId);
+                            if (inner instanceof MessageId) {
+                                msgId = (MessageId) inner;
+                            } else {
+                                throw new RuntimeException("InnerMessageId is not instance of MessageId");
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException("Failed to unwrap TopicMessageIdImpl", e);
+                        }
+                    }
+                    // Use reflection to get ledgerId, entryId, batchIndex
+                    try {
+                        java.lang.reflect.Method getLedgerId = msgId.getClass().getMethod("getLedgerId");
+                        java.lang.reflect.Method getEntryId = msgId.getClass().getMethod("getEntryId");
+                        java.lang.reflect.Method getBatchIndex = msgId.getClass().getMethod("getBatchIndex");
+                        Object ledgerId = getLedgerId.invoke(msgId);
+                        Object entryId = getEntryId.invoke(msgId);
+                        Object batchIndex = getBatchIndex.invoke(msgId);
+                        return String.format("%s.%s.%s", ledgerId, entryId, batchIndex);
+                    } catch (ReflectiveOperationException | IllegalArgumentException e) {
+                        throw new RuntimeException("Failed to extract MessageId fields", e);
+                    }
+                })
+                .orElseThrow(() -> new RuntimeException("found empty message"));
     }
 
 }
