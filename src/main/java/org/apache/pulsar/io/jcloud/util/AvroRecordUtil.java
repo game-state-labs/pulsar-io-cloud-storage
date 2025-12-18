@@ -24,6 +24,7 @@ import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -167,14 +168,15 @@ public class AvroRecordUtil {
             final String keySchemaDef = kvSchema.getKeySchema().getSchemaInfo().getSchemaDefinition();
             final String valueSchemaDef = kvSchema.getValueSchema().getSchemaInfo().getSchemaDefinition();
 
-            final Schema avroSchema = Schema.createRecord("KVSchema", null, null, false,
+            return Schema.createRecord("KVSchema", null, null, false,
                     Arrays.asList(
                             // namespace+name must be different in the KVSchema
                             new Schema.Field("key", parseAvroSchema(keySchemaDef, "_key")),
                             new Schema.Field("value", Schema.createUnion(
                                     Schema.create(Schema.Type.NULL), parseAvroSchema(valueSchemaDef, "_value")))
                     ));
-            return avroSchema;
+        } else if (schemaInfo.getType() == SchemaType.BYTES) {
+            return getBytesWrapperSchema();
         } else {
             if (SchemaType.isPrimitiveType(schemaInfo.getType())){
                 throw new UnsupportedOperationException(
@@ -186,6 +188,18 @@ public class AvroRecordUtil {
             }
             return parseAvroSchema(rootAvroSchemaString, null);
         }
+    }
+
+    public static Schema getBytesWrapperSchema() {
+        return Schema.createRecord(
+                "PulsarRawMessage",
+                null,
+                "pulsar.raw",
+                false,
+                Collections.singletonList(
+                        new Schema.Field("message", Schema.create(Schema.Type.BYTES), null, (Object) null)
+                )
+        );
     }
 
     private static Schema parseAvroSchema(String jsonSchema, String namespaceSuffix) {
